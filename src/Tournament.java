@@ -8,6 +8,7 @@ import javax.swing.*;
 public class Tournament {
     record Match(int round,String home,String away){}
     record Score(int home,int away){}
+    record SavedTournament(List<String> teams, Map<Integer,Score> scores){}
     static class Standing {String name;int played,points,forGoals,against;Standing(String n){name=n;}int difference(){return forGoals-against;}}
     static List<Match> schedule(List<String> names){
         if(names.size()<2||names.size()>32||new HashSet<>(names).size()!=names.size()||names.stream().anyMatch(String::isBlank))throw new IllegalArgumentException("Use 2–32 unique nonempty names");
@@ -33,24 +34,97 @@ public class Tournament {
     }
     static void save(Path path,List<String> names,Map<Integer,Score> scores)throws IOException{
         Properties p=new Properties();p.setProperty("teams",Integer.toString(names.size()));for(int i=0;i<names.size();i++)p.setProperty("team."+i,names.get(i));for(var e:scores.entrySet())p.setProperty("score."+e.getKey(),e.getValue().home+","+e.getValue().away);
-        Path full=path.toAbsolutePath();Files.createDirectories(full.getParent());Path temp=Files.createTempFile(full.getParent(),"tournament-",".tmp");try{try(Writer w=Files.newBufferedWriter(temp)){p.store(w,"Tournament Studio");}Files.move(temp,full,StandardCopyOption.REPLACE_EXISTING);}finally{Files.deleteIfExists(temp);}
+        Path full=path.toAbsolutePath();Files.createDirectories(full.getParent());Path temp=Files.createTempFile(full.getParent(),"tournament-",".tmp");try{try(Writer w=Files.newBufferedWriter(temp)){p.store(w,"Tournament Studio");}
+            try { Files.move(temp, full, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (AtomicMoveNotSupportedException unsupported) { Files.move(temp, full, StandardCopyOption.REPLACE_EXISTING); }
+        }finally{Files.deleteIfExists(temp);}
+    }
+    static SavedTournament load(Path path) throws IOException {
+        Properties data = new Properties();
+        try (Reader reader = Files.newBufferedReader(path)) {
+            data.load(reader);
+        }
+        int count = Integer.parseInt(data.getProperty("teams"));
+        if (count < 2 || count > 32) throw new IllegalArgumentException("Invalid saved team count");
+        List<String> teams = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            String name = data.getProperty("team." + i);
+            if (name == null) throw new IllegalArgumentException("Missing saved team");
+            teams.add(name);
+        }
+        List<Match> matches = schedule(teams);
+        Map<Integer, Score> savedScores = new HashMap<>();
+        for (String key : data.stringPropertyNames()) {
+            if (!key.startsWith("score.")) continue;
+            int index = Integer.parseInt(key.substring(6));
+            String[] values = data.getProperty(key).split(",", -1);
+            if (values.length != 2 || savedScores.containsKey(index)) {
+                throw new IllegalArgumentException("Invalid or duplicate saved score");
+            }
+            savedScores.put(index, new Score(Integer.parseInt(values[0]), Integer.parseInt(values[1])));
+        }
+        standings(teams, matches, savedScores);
+        return new SavedTournament(teams, savedScores);
     }
     static void selfTest()throws Exception{
         for(int n=2;n<=9;n++){List<String> names=new ArrayList<>();for(int i=0;i<n;i++)names.add("Team "+i);var matches=schedule(names);if(matches.size()!=n*(n-1)/2)throw new AssertionError("wrong game count");Set<Set<String>> pairs=new HashSet<>();for(Match m:matches)if(!pairs.add(Set.of(m.home,m.away)))throw new AssertionError("duplicate pairing");for(int round=1;round<=n;round++){Set<String> played=new HashSet<>();for(Match m:matches)if(m.round==round&&(!played.add(m.home)||!played.add(m.away)))throw new AssertionError("team plays twice");}}
-        var table=standings(List.of("A","B"),schedule(List.of("A","B")),Map.of(0,new Score(2,1)));if(!table.get(0).name.equals("A")||table.get(0).points!=3)throw new AssertionError();System.out.println("Pairing, round uniqueness, and standings passed");
+        var table=standings(List.of("A","B"),schedule(List.of("A","B")),Map.of(0,new Score(2,1)));if(!table.get(0).name.equals("A")||table.get(0).points!=3)throw new AssertionError();
+        Path folder = Files.createTempDirectory("tournament-check-");
+        Path store = folder.resolve("scores.properties");
+        try {
+            save(store, List.of("A", "B"), Map.of(0, new Score(2, 1)));
+            if (!load(store).scores().equals(Map.of(0, new Score(2, 1)))) throw new AssertionError();
+            Files.writeString(store, "teams=2\nteam.0=A\nteam.1=B\nscore.0=2,1,9\n");
+            try {
+                load(store);
+                throw new AssertionError("Extra score field was accepted");
+            } catch (IllegalArgumentException expected) {
+                if (!expected.getMessage().contains("score")) throw expected;
+            }
+        } finally {
+            Files.deleteIfExists(store);
+            Files.deleteIfExists(folder);
+        }
+        System.out.println("Pairing, round uniqueness, standings and score storage passed");
     }
     static class Studio {
         List<String> names=List.of("Falcons","Otters","Foxes","Owls");List<Match> games=schedule(names);Map<Integer,Score> scores=new HashMap<>();
         final JFrame frame=new JFrame("Round-Robin Tournament Studio");final JTextArea output=new JTextArea();final JComboBox<String> picker=new JComboBox<>();final Path path;
-        Studio(Path p)throws Exception{path=p;if(Files.exists(path)){Properties data=new Properties();try(Reader r=Files.newBufferedReader(path)){data.load(r);}int count=Integer.parseInt(data.getProperty("teams"));if(count<2||count>32)throw new IllegalArgumentException("Invalid saved team count");List<String> loaded=new ArrayList<>();for(int i=0;i<count;i++)loaded.add(Objects.requireNonNull(data.getProperty("team."+i)));names=loaded;games=schedule(names);for(String k:data.stringPropertyNames())if(k.startsWith("score.")){String[] v=data.getProperty(k).split(",");scores.put(Integer.parseInt(k.substring(6)),new Score(Integer.parseInt(v[0]),Integer.parseInt(v[1])));}standings(names,games,scores);}}
+        Studio(Path p)throws Exception{path=p;if(Files.exists(path)){SavedTournament loaded = load(path); names = loaded.teams(); games = schedule(names); scores = loaded.scores();}}
         void refresh(){picker.removeAllItems();for(int i=0;i<games.size();i++){Match m=games.get(i);picker.addItem((i+1)+". "+m.home+" vs "+m.away);}output.setText(render(names,games,scores));}
-        void persist(){try{save(path,names,scores);}catch(IOException e){JOptionPane.showMessageDialog(frame,"Save failed: "+e.getMessage());}}
+        void saveScore(int index, Score score) throws IOException {
+            if (index < 0 || index >= games.size()) throw new IllegalArgumentException("Select a fixture");
+            Map<Integer, Score> next = new HashMap<>(scores);
+            if (score == null) next.remove(index);
+            else next.put(index, score);
+            standings(names, games, next);
+            save(path, names, next);
+            scores = next;
+            refresh();
+            picker.setSelectedIndex(index);
+        }
+
+        void replaceTeams(List<String> teams) throws IOException {
+            List<Match> nextGames = schedule(teams);
+            save(path, teams, Map.of());
+            names = teams;
+            games = nextGames;
+            scores = new HashMap<>();
+            refresh();
+        }
         void show(){
-            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);frame.setSize(900,680);JPanel root=new JPanel(new BorderLayout(12,12));root.setBorder(BorderFactory.createEmptyBorder(20,20,20,20));frame.setContentPane(root);output.setEditable(false);output.setFont(new Font("Monospaced",0,14));root.add(new JScrollPane(output),BorderLayout.CENTER);
-            JPanel controls=new JPanel();JTextField home=new JTextField("0",3),away=new JTextField("0",3);controls.add(picker);controls.add(home);controls.add(new JLabel(":"));controls.add(away);JButton result=new JButton("Record score");controls.add(result);root.add(controls,BorderLayout.SOUTH);
-            result.addActionListener(e->{try{int h=Integer.parseInt(home.getText()),a=Integer.parseInt(away.getText());if(h<0||a<0||h>999||a>999)throw new IllegalArgumentException("Scores must be 0–999");scores.put(picker.getSelectedIndex(),new Score(h,a));persist();int index=picker.getSelectedIndex();refresh();picker.setSelectedIndex(index);}catch(RuntimeException error){JOptionPane.showMessageDialog(frame,error.getMessage());}});
+            frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);frame.setSize(900,680);JPanel root=new JPanel(new BorderLayout(12,12));root.setBorder(BorderFactory.createEmptyBorder(20,20,20,20));frame.setContentPane(root);output.setEditable(false);output.setFont(new Font("Monospaced",0,14));root.add(new JScrollPane(output),BorderLayout.CENTER);
+            JPanel controls=new JPanel();JTextField home=new JTextField("0",3),away=new JTextField("0",3);controls.add(picker);controls.add(home);controls.add(new JLabel(":"));controls.add(away);JButton result=new JButton("Record score"), clear=new JButton("Clear score");controls.add(result);controls.add(clear);root.add(controls,BorderLayout.SOUTH);
+            picker.addActionListener(e -> {
+                Score selected = scores.get(picker.getSelectedIndex());
+                home.setText(selected == null ? "0" : Integer.toString(selected.home()));
+                away.setText(selected == null ? "0" : Integer.toString(selected.away()));
+                clear.setEnabled(selected != null);
+            });
+            result.addActionListener(e->{try{int h=Integer.parseInt(home.getText().strip()),a=Integer.parseInt(away.getText().strip());saveScore(picker.getSelectedIndex(),new Score(h,a));}catch(IOException error){JOptionPane.showMessageDialog(frame,"Save failed: "+error.getMessage());}catch(IllegalArgumentException error){JOptionPane.showMessageDialog(frame,"Select a match and enter scores from 0 to 999.");}});
+            clear.addActionListener(e->{int index=picker.getSelectedIndex();if(!scores.containsKey(index))return;try{saveScore(index,null);}catch(IOException error){JOptionPane.showMessageDialog(frame,"Save failed: "+error.getMessage());}});
             JPanel top=new JPanel();JButton create=new JButton("New tournament"),export=new JButton("Export text");top.add(create);top.add(export);root.add(top,BorderLayout.NORTH);
-            create.addActionListener(e->{String raw=JOptionPane.showInputDialog(frame,"Comma-separated team names (replaces current tournament):");if(raw==null)return;try{List<String> next=Arrays.stream(raw.split(",",-1)).map(String::trim).toList();var nextGames=schedule(next);names=next;games=nextGames;scores.clear();persist();refresh();}catch(RuntimeException error){JOptionPane.showMessageDialog(frame,error.getMessage());}});
+            create.addActionListener(e->{String raw=JOptionPane.showInputDialog(frame,"Comma-separated team names (replaces current tournament):");if(raw==null)return;try{replaceTeams(Arrays.stream(raw.split(",",-1)).map(String::trim).toList());}catch(IOException error){JOptionPane.showMessageDialog(frame,"Save failed: "+error.getMessage());}catch(IllegalArgumentException error){JOptionPane.showMessageDialog(frame,error.getMessage());}});
             export.addActionListener(e->{JFileChooser chooser=new JFileChooser();if(chooser.showSaveDialog(frame)==JFileChooser.APPROVE_OPTION)try{Files.writeString(chooser.getSelectedFile().toPath(),output.getText());}catch(IOException error){JOptionPane.showMessageDialog(frame,error.getMessage());}});refresh();frame.setLocationRelativeTo(null);frame.setVisible(true);
         }
     }

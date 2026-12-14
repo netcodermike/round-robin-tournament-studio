@@ -12,7 +12,7 @@ First-release learning implementation, with explicit scope below. This is one in
 
 - Circle-method fixtures for 2–32 unique teams.
 - Odd-team tournaments naturally include byes.
-- Editable match scores and standings by points, goal difference, and goals for.
+- Editable match scores and standings by points, goal difference, and goals for. Selecting a fixture shows its recorded score. Clear it to mark the fixture unplayed again.
 - Local persistence and text report export.
 
 ## Requirements
@@ -34,7 +34,7 @@ Commands run from the repository root. Lines marked for a particular operating s
 
 ## Example workflow
 
-Start with the four sample teams, select the first fixture, and record 2:1. Verify the winner gains three points. Create a five-team tournament and confirm every team faces each other once with one bye across rounds. Restart and verify scores persist.
+Start with the four sample teams, select the first fixture, and record 2:1. Verify the winner gains three points. Choose **Clear score** to restore that fixture to unplayed and recalculate the standings. Create a five-team tournament and confirm every team faces each other once with one bye across rounds. Restart and verify scores persist.
 
 ## Architecture, configuration, and data
 
@@ -54,7 +54,7 @@ See [validation record](docs/VALIDATION.md) for observed checks and their limits
 
 ## Limitations and next steps
 
-Single round-robin only: no playoffs, double round-robin, court/time assignments, multi-sport scoring, or head-to-head tie rules. Home/away is display order and is not optimized for balance. Names must be unique and comma-free through the create dialog. Only one writer should edit a store. A save failure is shown, but edited in-memory state may remain; export a report before closing if necessary. New tournament replaces the current saved tournament.
+Single round-robin only: no playoffs, double round-robin, court/time assignments, multi-sport scoring, or head-to-head tie rules. Home/away is display order. Names must be unique and comma-free through the create dialog. Only one writer should edit a store. A save failure leaves the reported scores and tournament unchanged. New tournament replaces the current saved tournament after the save succeeds.
 
 ## Troubleshooting
 
